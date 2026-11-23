@@ -102,6 +102,13 @@ cp .env.example .env        # puis choisir le modèle (voir commentaires du fich
 python mcp_server/catalogue.py   # crée data/catalogue.db (sinon créé au 1er appel)
 ```
 
+Vérifier la configuration à tout moment (modèle, catalogue, serveur MCP, Google). Le script
+n'affiche aucun secret :
+
+```bash
+python scripts/verifier_config.py
+```
+
 Identifiants Google (compte de test de l'atelier uniquement) : placer
 `credentials.json` à la racine — **jamais commité** (voir `.gitignore`).
 
