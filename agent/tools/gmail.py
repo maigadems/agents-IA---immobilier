@@ -144,8 +144,8 @@ class BoiteGmail:
         fil = self._users.threads().get(userId="me", id=thread_id, format="full").execute()
         historique = []
         for message in fil.get("messages", []):
-            if message["id"] == sauf:
-                continue
+            if message["id"] == sauf or "DRAFT" in message.get("labelIds", []):
+                continue                      # un brouillon non envoye ne fait pas partie de l'echange
             entetes = _entetes(message)
             corps = extraire_corps(message.get("payload", {}))
             if "SENT" in message.get("labelIds", []):

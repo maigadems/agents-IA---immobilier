@@ -21,14 +21,14 @@ from typing import Any, Awaitable, Callable
 from pydantic_ai import Agent
 
 from agent.agent import Resultat, executer
-from agent.choix_creneau import reconnaitre
+from agent.choix_creneau import horaire_demande, reconnaitre
 from agent.config import Config
 from agent.courriers import texte_alternatives, texte_confirmation
 from agent.etat import Conversation, EtatConversations
 from agent.interpretation import interpreter
 from agent.tools.calendar import Agenda
 from agent.tools.gmail import BoiteGmail
-from agent.tools.regles import DUREE_VISITE
+from agent.tools.regles import DUREE_VISITE, RegleNonRespectee, verifier_creneau
 from agent.tools.validation import Validation
 from agent.traces import Trace
 
@@ -211,7 +211,19 @@ class Pipeline:
         trace.ecrire({"type": "interpretation", "source": "code", "statut": choix.statut,
                       "creneau": choix.creneau.isoformat() if choix.creneau else None})
         creneau, intention = choix.creneau, None
-        if choix.statut != "choisi" and self.interpretation is not None:
+        if creneau is None:
+            # le client demande un horaire precis hors propositions ("jeudi 16h") : on l'accorde
+            # s'il respecte les regles ; sa disponibilite est verifiee juste apres (_confirmer)
+            precis = horaire_demande(demande["contenu"], proposes, self.agenda.maintenant())
+            if precis is not None:
+                try:
+                    creneau = verifier_creneau(precis, self.agenda.maintenant())
+                    trace.ecrire({"type": "interpretation", "source": "code", "statut": "horaire_demande",
+                                  "creneau": creneau.isoformat()})
+                except RegleNonRespectee as exc:
+                    trace.ecrire({"type": "interpretation", "source": "code", "statut": "horaire_refuse",
+                                  "creneau": precis.isoformat(), "motif": str(exc)})
+        if creneau is None and self.interpretation is not None:
             reponse, conso = interpreter(self.interpretation, demande["contenu"], proposes)
             bilan.tokens_entree += conso["tokens_entree"]
             bilan.tokens_sortie += conso["tokens_sortie"]
