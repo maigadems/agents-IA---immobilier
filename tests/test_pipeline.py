@@ -218,3 +218,23 @@ def test_le_modele_recoit_la_date_du_pipeline(monde):
     monde["gmail"].recevoir("a@client.test", "Visite", DEMANDE)
     pipeline(monde, Conseiller(True), modele=FunctionModel(espion)).passe()
     assert "lundi 23/11/2026 08:00" in vues[0]
+
+def test_client_demande_un_horaire_libre_non_propose(monde):
+    mid = monde["gmail"].recevoir("Aminata Fall <aminata@client.test>", "Visite F3 Mermoz", DEMANDE)
+    conseiller = Conseiller(True, True)
+    p = pipeline(monde, conseiller)
+    [premier] = p.passe()
+    assert "2026-11-26T17:15:00+00:00" not in premier.creneaux
+    repondre(monde, mid, "Jeudi 17h15 plutôt ?\r\n\r\nLe lun. 23 nov. 2026 à 09:39, Agence <a@t.sn> a\r\nécrit :\r\n> jeudi 26/11 à 15h00")
+    [suite] = p.passe()
+    assert suite.decision == "visite_creee" and suite.creneaux == ["2026-11-26T17:15:00+00:00"]
+    assert conseiller.questions[-1] == "Creer la visite et envoyer la confirmation"
+
+
+def test_horaire_demande_hors_horaires_d_ouverture_reprend_la_conversation(monde):
+    mid = monde["gmail"].recevoir("Aminata Fall <aminata@client.test>", "Visite F3 Mermoz", DEMANDE)
+    p = pipeline(monde, Conseiller(True, True))
+    p.passe()
+    repondre(monde, mid, "Jeudi 20h ?")
+    [suite] = p.passe()
+    assert suite.decision != "visite_creee" and monde["cal"].inserts == 0

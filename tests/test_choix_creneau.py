@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from agent.choix_creneau import reconnaitre, sans_citation
+from agent.choix_creneau import horaire_demande, reconnaitre, sans_citation
 from agent.tools.regles import FUSEAU
 
 PROPOSES = [datetime(2026, 11, 26, 15, 0, tzinfo=FUSEAU),     # jeudi 26/11 15h00
@@ -59,3 +59,26 @@ def test_message_cite_ignore():
              "> jeudi 26/11 a 15h00\n> jeudi 26/11 a 16h45")
     assert "16h45" not in sans_citation(texte)
     assert reconnaitre(texte, PROPOSES).creneau == PROPOSES[2]
+
+
+# reponse reelle d'un client Gmail : ligne d'attribution coupee en deux, avec une heure (09:39)
+REPONSE_GMAIL = ("Jeudi 16h\r\n\r\nLe lun. 23 nov. 2026 à 09:39, Agence Sama Ker <agence@test.sn> a\r\n"
+                 "écrit :\r\n\r\n> Créneaux :\r\n> - jeudi 26/11 à 14h00\r\n> - jeudi 26/11 à 15h00\r\n")
+LUNDI = datetime(2026, 11, 23, 9, 40, tzinfo=FUSEAU)
+
+
+def test_attribution_coupee_sur_deux_lignes_retiree():
+    propre = sans_citation(REPONSE_GMAIL)
+    assert "09:39" not in propre and "14h00" not in propre and "Jeudi 16h" in propre
+
+
+def test_horaire_precis_hors_propositions():
+    assert horaire_demande(REPONSE_GMAIL, PROPOSES, LUNDI) == datetime(2026, 11, 26, 16, 0, tzinfo=FUSEAU)
+    assert horaire_demande("Le 27/11 à 10h30 ?", PROPOSES, LUNDI) == datetime(2026, 11, 27, 10, 30, tzinfo=FUSEAU)
+    assert horaire_demande("Mardi à 11h", [], LUNDI) == datetime(2026, 11, 24, 11, 0, tzinfo=FUSEAU)
+
+
+def test_horaire_precis_absent_ou_refuse():
+    assert horaire_demande("Jeudi m'arrange", PROPOSES, LUNDI) is None             # pas d'heure
+    assert horaire_demande("16h ou 17h ?", PROPOSES, LUNDI) is None                # pas de jour, deux heures
+    assert horaire_demande("Jeudi 16h ne me convient pas", PROPOSES, LUNDI) is None
