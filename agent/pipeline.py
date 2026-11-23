@@ -364,7 +364,7 @@ def construire_pipeline(
     from agent.tools.outils_agenda import toolset_agenda
     from agent.tools.outils_gmail import toolset_gmail
 
-    boite = BoiteGmail(service_gmail, validation)
+    boite = BoiteGmail(service_gmail, validation, filtre=config.filtre_gmail)
     options = {"maintenant": maintenant} if maintenant else {}
     agenda = Agenda(service_calendar, agendas, validation, **options)
     fiche_bien = lecteur_fiches(config)

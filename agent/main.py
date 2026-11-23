@@ -63,7 +63,7 @@ def cmd_boite(args: argparse.Namespace) -> int:
 
     config = Config()
     validation = Validation()
-    boite = BoiteGmail(service_gmail(), validation)
+    boite = BoiteGmail(service_gmail(), validation, filtre=config.filtre_gmail)
     toolsets = _outils(config, validation, agenda=True) + [toolset_gmail(boite)]
     agent = construire_agent(config, toolsets, avec_agenda=True, avec_gmail=True)
     traitements = traiter_boite(agent, boite, config, validation, args.maximum)

@@ -50,6 +50,8 @@ class Config:
     # pipeline (ex 5) : etat des conversations, indexe par fil Gmail
     fichier_etat: Path = field(default_factory=lambda: _chemin(os.getenv("ETAT_FICHIER",
                                                                           "etat/conversations.json")))
-    intervalle_s: int = field(default_factory=lambda: _entier("PIPELINE_INTERVALLE_S", 30))
+    # recherche Gmail ajoutee a la lecture de la boite, ex. "after:2026/11/23" (vide = tout)
+    filtre_gmail: str = field(default_factory=lambda: os.getenv("GMAIL_FILTRE", ""))
+    intervalle_s: int =field(default_factory=lambda: _entier("PIPELINE_INTERVALLE_S", 30))
 
     timezone: str =field(default_factory=lambda: os.getenv("TIMEZONE", "Africa/Dakar"))

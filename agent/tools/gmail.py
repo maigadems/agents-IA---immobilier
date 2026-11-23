@@ -69,10 +69,14 @@ def _entetes(message: dict) -> dict[str, str]:
 
 
 class BoiteGmail:
-    def __init__(self, service: Any, validation: Validation, signature: str = SIGNATURE) -> None:
+    def __init__(self, service: Any, validation: Validation, signature: str = SIGNATURE,
+                 filtre: str = "") -> None:
         self.service = service
         self.validation = validation
         self.signature = signature
+        # recherche Gmail ajoutee a la lecture (ex. "after:2026/11/23") : ignore les anciens
+        # messages d'une boite deja utilisee
+        self.filtre = filtre.strip()
         self._ids: dict[str, str] | None = None
         self.suspects: set[str] = set()
 
@@ -106,6 +110,8 @@ class BoiteGmail:
         self.libelles()
         requete = ("in:inbox -from:me " + " ".join(
             f"-label:{LIBELLES[c]}" for c in ("attente", "repondu", "transmis")))
+        if self.filtre:
+            requete += f" {self.filtre}"
         liste = self._users.messages().list(userId="me", q=requete, maxResults=maximum).execute()
         demandes = []
         for ref in liste.get("messages", []):
