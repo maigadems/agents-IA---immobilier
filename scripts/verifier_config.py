@@ -87,10 +87,16 @@ def verifier_google() -> None:
         return
     try:
         from agent.tools.google_auth import service_calendar, service_gmail
-        cal = service_calendar()
-        for cal_id in ids:
-            cal.calendars().get(calendarId=cal_id).execute()
-        etape("Google Calendar : les 3 agendas sont accessibles", True)
+        from datetime import datetime, timedelta, timezone
+        # meme acces que l'agent (scope calendar.freebusy) : lire les plages occupees
+        debut = datetime.now(timezone.utc)
+        reponse = service_calendar().freebusy().query(body={
+            "timeMin": debut.isoformat(), "timeMax": (debut + timedelta(days=1)).isoformat(),
+            "items": [{"id": i} for i in ids]}).execute()
+        erreurs = {i: c["errors"] for i, c in reponse.get("calendars", {}).items() if c.get("errors")}
+        if not etape("Google Calendar : les 3 agendas sont lisibles", not erreurs and len(reponse.get("calendars", {})) == 3,
+                     f"agendas en erreur : {list(erreurs)} (relancer scripts/creer_agendas.py avec le compte de test)"):
+            return
         profil = service_gmail().users().getProfile(userId="me").execute()
         etape(f"Gmail : boite accessible ({profil.get('messagesTotal', '?')} messages)", True)
     except Exception as exc:
