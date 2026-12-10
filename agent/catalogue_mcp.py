@@ -17,6 +17,9 @@ from pydantic_ai.mcp import MCPToolset
 from agent.config import RACINE, Config
 
 SCRIPT_SERVEUR = RACINE / "mcp_server" / "mcp_server.py"
+# le serveur stdio est un sous-processus Python : sur un poste charge, son demarrage peut depasser
+# le delai par defaut du client
+DELAI_CONNEXION_S = 30
 
 
 def transport_catalogue(config: Config) -> ClientTransport:
@@ -41,6 +44,7 @@ def toolset_catalogue(config: Config) -> MCPToolset:
         id="catalogue",
         tool_error_behavior="retry",
         max_retries=config.retries_outils,
+        init_timeout=DELAI_CONNEXION_S,
     )
 
 
@@ -51,7 +55,7 @@ class FicheBienErreur(LookupError):
 def lecteur_fiches(config: Config):
     """Lecture d'une fiche par le code des outils (adresse, conseiller), via le serveur MCP."""
     async def fiche_bien(bien_id: str) -> dict:
-        async with Client(transport_catalogue(config)) as client:
+        async with Client(transport_catalogue(config), init_timeout=DELAI_CONNEXION_S) as client:
             resultat = await client.call_tool("detail_bien", {"bien_id": bien_id}, raise_on_error=False)
         if resultat.is_error:
             raise FicheBienErreur(resultat.content[0].text)

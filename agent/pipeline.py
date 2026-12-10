@@ -14,21 +14,23 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable
 
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import ModelQuotaExceededError, ModelRateLimitError
 
 from agent.agent import Resultat, executer
-from agent.choix_creneau import reconnaitre
+from agent.choix_creneau import horaire_demande, reconnaitre
 from agent.config import Config
 from agent.courriers import texte_alternatives, texte_confirmation
 from agent.etat import Conversation, EtatConversations
 from agent.interpretation import interpreter
 from agent.tools.calendar import Agenda
 from agent.tools.gmail import BoiteGmail
-from agent.tools.regles import DUREE_VISITE
+from agent.tools.regles import DUREE_VISITE, RegleNonRespectee, verifier_creneau
 from agent.tools.validation import Validation
 from agent.traces import Trace
 
@@ -55,6 +57,20 @@ Demande incomplete : brouillon avec 1 ou 2 questions precises. Hors perimetre :
 
 ACTION_ENVOI = "Envoyer l'email au client"
 MAX_TENTATIVES = 3
+# limite de debit du fournisseur (HTTP 429) : on attend au lieu de compter un echec
+ATTENTE_QUOTA_DEFAUT_S = 60
+ATTENTE_QUOTA_MAX_S = 15 * 60
+
+
+def en_dehors_de_la_boucle(appel: Awaitable):
+    """Execute une coroutine dans un fil a part, avec sa propre boucle d'evenements.
+
+    asyncio.run() dans le fil principal fermerait la boucle ou l'agent garde sa connexion MCP
+    (stdio) : le traitement suivant echouerait ("connection belongs to an event loop that is
+    stopped"). Ici, la boucle du fil principal n'est jamais touchee.
+    """
+    with ThreadPoolExecutor(max_workers=1) as fil:
+        return fil.submit(asyncio.run, appel).result()
 
 
 @dataclass
@@ -112,11 +128,19 @@ class Pipeline:
         self.config = config
         self.validation = validation
         self.interpretation = interpretation
+        self.reprise = 0.0          # time.monotonic() avant lequel on ne sollicite plus le modele
 
     # --- boucle ----------------------------------------------------------------------
     def passe(self, maximum: int = 10) -> list[Bilan]:
         """Une lecture de la boite : chaque nouveau message est traite jusqu'au bout."""
-        return [self.traiter(demande) for demande in self.boite.lire_demandes(maximum)]
+        if time.monotonic() < self.reprise:
+            return []                   # limite du fournisseur : on laisse passer le delai demande
+        bilans = []
+        for demande in self.boite.lire_demandes(maximum):
+            bilans.append(self.traiter(demande))
+            if time.monotonic() < self.reprise:
+                break                   # inutile d'enchainer : les messages restants attendent
+        return bilans
 
     def traiter(self, demande: dict) -> Bilan:
         debut = time.perf_counter()
@@ -129,6 +153,8 @@ class Pipeline:
             else:
                 bilan = self._nouvelle(demande, conv)
             conv.tentatives = 0
+        except (ModelRateLimitError, ModelQuotaExceededError) as exc:
+            bilan = self._attendre_quota(demande, conv, exc)
         except Exception as exc:  # modele injoignable, serveur MCP arrete, API Google en erreur...
             bilan = self._erreur(demande, conv, exc)
         # questions reellement posees au conseiller (les ecritures couvertes ne comptent pas)
@@ -136,6 +162,7 @@ class Pipeline:
                                 if "couvert_par" not in v)
         bilan.duree_s = time.perf_counter() - debut
         bilan.etat = conv.etat
+        self.etat.ajouter_traces(conv, bilan.traces)
         return bilan
 
     # --- premier message : reponse avec biens et creneaux -------------------------------
@@ -211,7 +238,19 @@ class Pipeline:
         trace.ecrire({"type": "interpretation", "source": "code", "statut": choix.statut,
                       "creneau": choix.creneau.isoformat() if choix.creneau else None})
         creneau, intention = choix.creneau, None
-        if choix.statut != "choisi" and self.interpretation is not None:
+        if creneau is None:
+            # le client demande un horaire precis hors propositions ("jeudi 16h") : on l'accorde
+            # s'il respecte les regles ; sa disponibilite est verifiee juste apres (_confirmer)
+            precis = horaire_demande(demande["contenu"], proposes, self.agenda.maintenant())
+            if precis is not None:
+                try:
+                    creneau = verifier_creneau(precis, self.agenda.maintenant())
+                    trace.ecrire({"type": "interpretation", "source": "code", "statut": "horaire_demande",
+                                  "creneau": creneau.isoformat()})
+                except RegleNonRespectee as exc:
+                    trace.ecrire({"type": "interpretation", "source": "code", "statut": "horaire_refuse",
+                                  "creneau": precis.isoformat(), "motif": str(exc)})
+        if creneau is None and self.interpretation is not None:
             reponse, conso = interpreter(self.interpretation, demande["contenu"], proposes)
             bilan.tokens_entree += conso["tokens_entree"]
             bilan.tokens_sortie += conso["tokens_sortie"]
@@ -241,7 +280,7 @@ class Pipeline:
     def _confirmer(self, demande: dict, conv: Conversation, bilan: Bilan, creneau: datetime,
                    trace: Trace) -> Bilan:
         """VALIDATION 2 : une seule question au conseiller pour la visite ET la confirmation."""
-        fiche = asyncio.run(self.fiche_bien(conv.bien_id))
+        fiche = en_dehors_de_la_boucle(self.fiche_bien(conv.bien_id))
         bilan.biens, bilan.creneaux = [fiche["id"]], [creneau.isoformat()]
         if self.agenda.occupations(fiche["conseiller"], creneau, creneau + DUREE_VISITE):
             # pris entre-temps : inutile de deranger le conseiller pour une visite impossible
@@ -253,6 +292,8 @@ class Pipeline:
                    "email_de_confirmation": texte}
         with self.validation.accord_groupe("Creer la visite et envoyer la confirmation", details,
                                            ("Creer une visite dans l'agenda", ACTION_ENVOI)) as accord:
+            # le conseiller a pu corriger l'email ; l'evenement de l'agenda, lui, ne change pas
+            texte = self.validation.modifications.get("email_de_confirmation", texte)
             if not accord:
                 self.boite.transmettre_conseiller(demande["message_id"], "visite non validee par le conseiller")
                 self.etat.enregistrer(conv, "transmis", "visite refusee par le conseiller")
@@ -268,7 +309,7 @@ class Pipeline:
                 self.boite.envoyer_brouillon(brouillon["draft_id"])
                 conv.messages_traites.append(demande["message_id"])
                 self.etat.enregistrer(conv, "visite_confirmee", "visite creee et confirmation envoyee",
-                                      event_id=visite["event_id"])
+                                      event_id=visite["event_id"], visite_debut=creneau.isoformat())
                 bilan.decision = "visite_creee"
                 return bilan
         # creneau pris entre-temps (ou devenu impossible) : hors du bloc, le nouvel email
@@ -300,6 +341,23 @@ class Pipeline:
         existant = self.agenda.service.events().get(calendarId=cal_id, eventId=visite["event_id"]).execute()
         prive = existant.get("extendedProperties", {}).get("private", {})
         return prive.get("client_email") == demande["client_email"] and prive.get("bien_id") == fiche["id"]
+
+    # --- sortie de route : limite du fournisseur du modele ----------------------------------
+    def _attendre_quota(self, demande: dict, conv: Conversation, exc: Exception) -> Bilan:
+        """Ce n'est pas un echec de la demande : le message reste "a traiter", l'etat et le compteur
+        d'erreurs sont inchanges, et le pipeline attend le delai indique par le fournisseur."""
+        delai = getattr(exc, "retry_after", None) or ATTENTE_QUOTA_DEFAUT_S
+        if isinstance(exc, ModelQuotaExceededError):
+            delai = ATTENTE_QUOTA_MAX_S        # quota epuise : attendre quelques secondes n'y changera rien
+        delai = min(max(float(delai), 5.0), ATTENTE_QUOTA_MAX_S)
+        self.reprise = time.monotonic() + delai
+        trace = Trace(self.config.dossier_traces, "quota")
+        trace.ecrire({"type": "demande", "texte": f"{demande['objet']} ({demande['client_email']})"})
+        trace.ecrire({"type": "erreur", "message": f"limite du fournisseur atteinte, nouvel essai dans {delai:.0f} s : "
+                      f"{type(exc).__name__}"})
+        return Bilan(demande["message_id"], demande["thread_id"], demande["client_email"], demande["objet"],
+                     "suite" if conv.historique else "nouvelle_demande", "attente_quota",
+                     traces=[str(trace.chemin)], detail=f"nouvel essai dans {delai:.0f} s")
 
     # --- sortie de route : erreur technique ------------------------------------------------
     def _erreur(self, demande: dict, conv: Conversation, exc: Exception) -> Bilan:
@@ -364,7 +422,7 @@ def construire_pipeline(
     from agent.tools.outils_agenda import toolset_agenda
     from agent.tools.outils_gmail import toolset_gmail
 
-    boite = BoiteGmail(service_gmail, validation)
+    boite = BoiteGmail(service_gmail, validation, filtre=config.filtre_gmail)
     options = {"maintenant": maintenant} if maintenant else {}
     agenda = Agenda(service_calendar, agendas, validation, **options)
     fiche_bien = lecteur_fiches(config)

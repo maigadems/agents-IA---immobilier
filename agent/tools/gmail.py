@@ -69,10 +69,14 @@ def _entetes(message: dict) -> dict[str, str]:
 
 
 class BoiteGmail:
-    def __init__(self, service: Any, validation: Validation, signature: str = SIGNATURE) -> None:
+    def __init__(self, service: Any, validation: Validation, signature: str = SIGNATURE,
+                 filtre: str = "") -> None:
         self.service = service
         self.validation = validation
         self.signature = signature
+        # recherche Gmail ajoutee a la lecture (ex. "after:2026/11/23") : ignore les anciens
+        # messages d'une boite deja utilisee
+        self.filtre = filtre.strip()
         self._ids: dict[str, str] | None = None
         self.suspects: set[str] = set()
 
@@ -106,6 +110,8 @@ class BoiteGmail:
         self.libelles()
         requete = ("in:inbox -from:me " + " ".join(
             f"-label:{LIBELLES[c]}" for c in ("attente", "repondu", "transmis")))
+        if self.filtre:
+            requete += f" {self.filtre}"
         liste = self._users.messages().list(userId="me", q=requete, maxResults=maximum).execute()
         demandes = []
         for ref in liste.get("messages", []):
@@ -138,8 +144,8 @@ class BoiteGmail:
         fil = self._users.threads().get(userId="me", id=thread_id, format="full").execute()
         historique = []
         for message in fil.get("messages", []):
-            if message["id"] == sauf:
-                continue
+            if message["id"] == sauf or "DRAFT" in message.get("labelIds", []):
+                continue                      # un brouillon non envoye ne fait pas partie de l'echange
             entetes = _entetes(message)
             corps = extraire_corps(message.get("payload", {}))
             if "SENT" in message.get("labelIds", []):
@@ -186,12 +192,26 @@ class BoiteGmail:
                    "texte": extraire_corps(message.get("payload", {}))}
         if not self.validation.demander("Envoyer l'email au client", details):
             return {"statut": "refuse_par_conseiller", "message": "Brouillon conserve, non envoye."}
+        corrige = self.validation.modifications.get("texte")
+        if corrige is not None:
+            self._corriger_brouillon(draft_id, message, entetes, corrige)
         envoye = self._users.drafts().send(userId="me", body={"id": draft_id}).execute()
         ids = self.libelles()
         self._users.threads().modify(userId="me", id=message["threadId"], body={
             "addLabelIds": [ids["repondu"]],
             "removeLabelIds": [ids["attente"], ids["a_traiter"]]}).execute()
         return {"statut": "envoye", "message_id": envoye.get("id"), "thread_id": message["threadId"]}
+
+    def _corriger_brouillon(self, draft_id: str, message: dict, entetes: dict[str, str], texte: str) -> None:
+        """Remplace le corps du brouillon par le texte du conseiller ; destinataire et fil inchanges."""
+        reponse = EmailMessage()
+        for nom in ("To", "Subject", "In-Reply-To", "References"):
+            if entetes.get(nom.lower()):
+                reponse[nom] = entetes[nom.lower()]
+        reponse.set_content(texte)
+        brut = base64.urlsafe_b64encode(reponse.as_bytes()).decode()
+        self._users.drafts().update(userId="me", id=draft_id, body={
+            "message": {"raw": brut, "threadId": message["threadId"]}}).execute()
 
     def transmettre_conseiller(self, message_id: str, motif: str) -> dict:
         """Hors perimetre (reclamation, negociation, litige...) : un humain reprend la main."""

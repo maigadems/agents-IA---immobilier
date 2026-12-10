@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
 from agent.tools.regles import en_dakar
 
@@ -45,8 +45,21 @@ def normaliser(texte: str) -> str:
     return re.sub(r"[ \t]+", " ", texte)
 
 
+ATTRIBUTION = re.compile(
+    r"^[ \t]*(le|on)\s[^\n]*(\n[^\n]*){0,2}?(a\s+[ée]crit|wrote)\s*:",
+    re.IGNORECASE | re.MULTILINE)
+
+
 def sans_citation(texte: str) -> str:
-    """Retire le message cite en dessous de la reponse (lignes "> ..." et "Le ... a ecrit :")."""
+    """Retire le message cite en dessous de la reponse.
+
+    Gmail ecrit "Le lun. 23 nov. 2026 a 09:39, Agence <...> a ecrit :" et coupe souvent cette
+    ligne en deux : tout ce qui suit est coupe, sinon "09:39" serait lu comme un horaire.
+    """
+    texte = texte.replace("\r\n", "\n")
+    attribution = ATTRIBUTION.search(texte)
+    if attribution:
+        texte = texte[:attribution.start()]
     lignes = []
     for ligne in texte.splitlines():
         brute = ligne.strip()
@@ -78,6 +91,39 @@ def _rang(texte: str) -> int | None:
     if re.search(rf"\b(dernier|derniere)\s+{NOMS}\b", texte):
         return -1
     return None
+
+
+def horaire_demande(texte: str, proposes: list[datetime], maintenant: datetime) -> datetime | None:
+    """Horaire precis demande par le client, meme s'il n'a pas ete propose ("jeudi 16h").
+
+    Il faut UNE heure et UN jour (nom du jour ou JJ/MM). Le nom du jour designe d'abord le jour
+    des creneaux proposes, sinon le prochain jour de ce nom. Le code verifie ensuite que
+    l'horaire respecte les regles et qu'il est libre : rien n'est accorde sans verification.
+    """
+    texte = normaliser(sans_citation(texte))
+    if any(re.search(m, texte) for m in REFUS):       # "16h ne me convient pas"
+        return None
+    heures = set(_heures(texte))
+    semaine, dates = _jours(texte)
+    if len(heures) != 1 or len(semaine) + len(dates) != 1:
+        return None
+    [(h, m)] = heures
+    maintenant = en_dakar(maintenant)
+    if dates:
+        [(jour, mois)] = dates
+        annee = maintenant.year + (1 if mois < maintenant.month else 0)
+        try:
+            return maintenant.replace(year=annee, month=mois, day=jour, hour=h, minute=m, second=0, microsecond=0)
+        except ValueError:
+            return None
+    [numero] = semaine
+    jours_proposes = sorted({en_dakar(c).date() for c in proposes if en_dakar(c).weekday() == numero})
+    if jours_proposes:
+        jour = jours_proposes[0]
+    else:
+        ecart = (numero - maintenant.weekday()) % 7 or 7
+        jour = (maintenant + timedelta(days=ecart)).date()
+    return datetime.combine(jour, time(h, m), tzinfo=maintenant.tzinfo)
 
 
 def reconnaitre(texte: str, proposes: list[datetime]) -> Choix:

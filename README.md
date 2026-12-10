@@ -57,6 +57,8 @@ agent/
     outils_gmail.py   4 actions Gmail pour le modèle
     securite.py       emails = données, détection d'injection
     validation.py     validation humaine (console)
+    validation_web.py interface web locale du conseiller (serveur)
+    pages_web.py      pages de l'interface : validation, conversations, traces
 scripts/creer_agendas.py   un agenda par conseiller
   correctifs.py       correctifs issus de l'évaluation, activables (avant / après)
 evaluation/
@@ -100,6 +102,13 @@ python -m venv .venv
 pip install -r requirements.txt
 cp .env.example .env        # puis choisir le modèle (voir commentaires du fichier)
 python mcp_server/catalogue.py   # crée data/catalogue.db (sinon créé au 1er appel)
+```
+
+Vérifier la configuration à tout moment (modèle, catalogue, serveur MCP, Google). Le script
+n'affiche aucun secret :
+
+```bash
+python scripts/verifier_config.py
 ```
 
 Identifiants Google (compte de test de l'atelier uniquement) : placer
@@ -256,6 +265,7 @@ ces emails au compte de test, puis on lance `python -m agent.main boite`.
 
 ```bash
 python -m agent.main surveiller          # relit la boîte toutes les 30 s ; le conseiller valide
+python -m agent.main surveiller --web    # idem, validation sur http://127.0.0.1:8765 (--port pour changer)
 python -m agent.main pipeline            # un seul passage
 python -m agent.main conversations       # état de chaque conversation
 ```
@@ -284,6 +294,24 @@ réponse du client ─► code : quel créneau ? (heure, jour, rang ; sinon mod�
                     événement dans l'agenda (adresse du catalogue) + confirmation envoyée
                     ──► état « visite_confirmee »
 ```
+
+**Validation hors console** ([agent/tools/validation_web.py](agent/tools/validation_web.py)) :
+avec `--web`, le conseiller dispose de trois pages
+([agent/tools/pages_web.py](agent/tools/pages_web.py)) :
+
+| Page | Contenu |
+|---|---|
+| Validation | la question en cours, avec *Valider* et *Refuser* ; le texte de l'email peut être corrigé avant l'envoi |
+| Conversations | chaque client, l'état de son dossier, les créneaux, la visite, les étapes et les traces liées |
+| Traces | le déroulé lisible de chaque traitement : outils, arguments, résultats, validations |
+
+- **Correction d'un email** : seul le texte est modifiable, jamais le destinataire, le bien ou
+  l'horaire inscrit dans l'agenda. Le texte validé est exactement celui qui part. La trace garde
+  le texte d'origine et le texte corrigé.
+- **Accès** : uniquement depuis la machine où tourne l'agent, sans compte utilisateur.
+- **Protection** : jeton à usage unique par question, contenu des emails et des traces échappé,
+  aucun JavaScript, seuls les fichiers du dossier de traces sont lisibles.
+- L'agent attend la réponse ; Ctrl+C pendant l'attente vaut refus.
 
 **Répartition des rôles** ([agent/pipeline.py](agent/pipeline.py)) :
 
