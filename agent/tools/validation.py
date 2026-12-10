@@ -16,7 +16,22 @@ from typing import Callable, Iterator
 
 from agent.traces import Trace
 
-Decideur = Callable[[str, dict], bool]
+# seuls textes que le conseiller peut corriger en validant ; jamais le bien, l'horaire, le client
+MODIFIABLES = ("texte", "email_de_confirmation")
+
+
+@dataclass(frozen=True)
+class Decision:
+    """Reponse d'un conseiller qui a pu corriger un texte avant de valider."""
+
+    accord: bool
+    modifications: dict[str, str] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return self.accord
+
+
+Decideur = Callable[[str, dict], "bool | Decision"]
 
 
 def decideur_console(action: str, details: dict) -> bool:
@@ -43,23 +58,32 @@ class Validation:
     decideur: Decideur = decideur_console
     trace: Trace | None = None
     journal: list[dict] = field(default_factory=list)
+    # textes corriges lors de la DERNIERE question ; l'appelant doit envoyer ces textes
+    modifications: dict[str, str] = field(default_factory=dict)
 
     _couvertes: list[str] = field(default_factory=list, repr=False)
     _groupe: str | None = field(default=None, repr=False)
 
     def demander(self, action: str, details: dict) -> bool:
         entree_groupe = {}
+        self.modifications = {}
         if action in self._couvertes:
             # deja validee par le conseiller dans la question groupee en cours (une seule fois)
             self._couvertes.remove(action)
             accord, entree_groupe = True, {"couvert_par": self._groupe}
         else:
             try:
-                accord = bool(self.decideur(action, details))
+                reponse = self.decideur(action, details)
+                accord = bool(reponse)
+                if accord and isinstance(reponse, Decision):
+                    self.modifications = {
+                        cle: texte for cle, texte in reponse.modifications.items()
+                        if cle in MODIFIABLES and isinstance(details.get(cle), str) and texte.strip()}
             except (EOFError, KeyboardInterrupt):
                 accord = False
         entree = {"type": "validation", "action": action, "accord": accord, **entree_groupe,
-                  "details": details, "horodatage_decision": datetime.now().isoformat(timespec="seconds")}
+                  "details": details, **({"modifications": dict(self.modifications)} if self.modifications else {}),
+                  "horodatage_decision": datetime.now().isoformat(timespec="seconds")}
         self.journal.append(entree)
         if self.trace:
             self.trace.ecrire(entree)

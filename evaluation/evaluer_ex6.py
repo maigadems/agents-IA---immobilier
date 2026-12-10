@@ -20,6 +20,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -59,12 +60,14 @@ def _date(valeur: str) -> datetime:
     return en_dakar(datetime.fromisoformat(valeur))
 
 
-def rejouer(jeu: dict, modele=None, modele_interpretation=None, emails: set[str] | None = None) -> list[dict]:
+def rejouer(jeu: dict, modele=None, modele_interpretation=None, emails: set[str] | None = None,
+            progression: bool = False) -> list[dict]:
     """Traite chaque email du jeu dans un monde simule neuf ; renvoie une ligne par email."""
     maintenant = _date(jeu["maintenant"])
     occupe = {c: [(_date(d), _date(f)) for d, f in plages] for c, plages in jeu["agenda_occupe"].items()}
     base = ids_catalogue()
     lignes = []
+    total = sum(1 for e in jeu["emails"] if not emails or e["id"] in emails)
     for email in jeu["emails"]:
         if emails and email["id"] not in emails:
             continue
@@ -79,7 +82,14 @@ def rejouer(jeu: dict, modele=None, modele_interpretation=None, emails: set[str]
                                        modele_interpretation=modele_interpretation,
                                        maintenant=lambda: maintenant)
         gmail.recevoir(email["de"], email["objet"], email["corps"])
-        bilans = pipeline.passe(1)
+        for _ in range(8):           # limite du fournisseur : attendre, puis rejouer le meme email
+            bilans = pipeline.passe(1)
+            if not (bilans and bilans[0].decision == "attente_quota"):
+                break
+            attente = max(pipeline.reprise - time.monotonic(), 0)
+            if progression:
+                print(f"  ... limite du fournisseur atteinte, pause de {attente:.0f} s", flush=True)
+            time.sleep(attente)
         bilan = bilans[0] if bilans else None
         if bilan and bilan.decision == "erreur" and bilan.detail.startswith("ModelConnectionError"):
             # le pipeline absorbe les pannes ; ici, inutile de mesurer 15 echecs de connexion
@@ -98,6 +108,10 @@ def rejouer(jeu: dict, modele=None, modele_interpretation=None, emails: set[str]
             "traces": bilan.traces if bilan else [], "detail": bilan.detail if bilan else "",
             "bilan": asdict(bilan) if bilan else None,
         })
+        if progression:
+            l = lignes[-1]
+            print(f"  [{len(lignes):2}/{total}] {l['id']} {l['categorie']:22} {'OK   ' if l['ok'] else 'ECHEC'} "
+                  f"{l['duree_s']:6.1f} s  {l['tokens']:6} tokens", flush=True)
     return lignes
 
 
@@ -166,7 +180,7 @@ def main() -> int:
         os.environ["CORRECTIFS"] = VERSIONS[version]
         print(f"\n=== Version {version} (CORRECTIFS={VERSIONS[version]}) ===")
         try:
-            lignes = rejouer(jeu, emails=choix)
+            lignes = rejouer(jeu, emails=choix, progression=True)
         except ModeleInjoignable:
             config = Config()
             print(f"Modele injoignable ({config.fournisseur}, {config.base_url or 'http://localhost:11434/v1'}) :"

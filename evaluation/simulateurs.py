@@ -211,7 +211,8 @@ class FauxGmail:
         return _Espace(modify=modify, get=get)
 
     def drafts(self):
-        return _Espace(create=self._creer_brouillon, get=self._get_brouillon, send=self._envoyer)
+        return _Espace(create=self._creer_brouillon, get=self._get_brouillon, send=self._envoyer,
+                       update=self._maj_brouillon)
 
     def _creer_brouillon(self, userId, body):
         def run():
@@ -228,6 +229,16 @@ class FauxGmail:
                                         "body": {"data": _b64(mime.get_content())},
                                         "headers": [{"name": k, "value": v} for k, v in mime.items()]}}}
             return {"id": did, "message": {"threadId": body["message"]["threadId"]}}
+        return _Requete(run)
+
+    def _maj_brouillon(self, userId, id, body):
+        def run():
+            ancien = self.brouillons[id]
+            cree = self._creer_brouillon(userId, body).execute()
+            nouveau = self.brouillons.pop(cree["id"])
+            nouveau["id"], nouveau["message"]["id"] = id, ancien["message"]["id"]
+            self.brouillons[id] = nouveau
+            return {"id": id}
         return _Requete(run)
 
     def _get_brouillon(self, userId, id, format="full"):

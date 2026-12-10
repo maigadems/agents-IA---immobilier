@@ -76,7 +76,7 @@ def cmd_boite(args: argparse.Namespace) -> int:
     return 0
 
 
-def _pipeline():
+def _pipeline(validation: Validation | None = None):
     from agent.etat import EtatConversations
     from agent.pipeline import construire_pipeline
     from agent.tools.google_auth import service_calendar, service_gmail
@@ -87,7 +87,7 @@ def _pipeline():
     if not agendas:
         raise SystemExit("CALENDAR_ID_CONSEILLER_* absents du .env : lancer scripts/creer_agendas.py")
     return config, construire_pipeline(config, service_gmail(), service_calendar(), agendas,
-                                       Validation(), EtatConversations(config.fichier_etat))
+                                       validation or Validation(), EtatConversations(config.fichier_etat))
 
 
 def _afficher(bilans) -> None:
@@ -111,7 +111,20 @@ def cmd_surveiller(args: argparse.Namespace) -> int:
     """Demo du jury : la boite est relue en continu, le conseiller ne fait que valider."""
     import time
 
-    config, pipeline = _pipeline()
+    validation, web = Validation(), None
+    if args.web:
+        from agent.tools.validation_web import ValidationWeb
+
+        try:
+            web = ValidationWeb(args.port)
+        except OSError as exc:
+            raise SystemExit(f"Port {args.port} indisponible ({exc}) : choisir un autre --port.")
+        validation = Validation(web)
+        print(f"Validations a donner sur {web.adresse}")
+
+    config, pipeline = _pipeline(validation)
+    if web is not None:
+        web.etat, web.dossier_traces = pipeline.etat, config.dossier_traces
     intervalle = args.intervalle or config.intervalle_s
     print(f"Surveillance de la boite toutes les {intervalle} s (Ctrl+C pour arreter).")
     try:
@@ -161,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sous.add_parser("surveiller", help="pipeline en continu : relit la boite regulierement (ex 5)")
     p.add_argument("--intervalle", type=int, default=None, help="secondes entre deux lectures")
+    p.add_argument("--web", action="store_true", help="interface web locale (validation, conversations, traces) au lieu de la console")
+    p.add_argument("--port", type=int, default=8765, help="port de la page de validation (avec --web)")
     p.add_argument("--maximum", type=int, default=10)
     p.set_defaults(func=cmd_surveiller)
 

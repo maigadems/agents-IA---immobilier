@@ -192,12 +192,26 @@ class BoiteGmail:
                    "texte": extraire_corps(message.get("payload", {}))}
         if not self.validation.demander("Envoyer l'email au client", details):
             return {"statut": "refuse_par_conseiller", "message": "Brouillon conserve, non envoye."}
+        corrige = self.validation.modifications.get("texte")
+        if corrige is not None:
+            self._corriger_brouillon(draft_id, message, entetes, corrige)
         envoye = self._users.drafts().send(userId="me", body={"id": draft_id}).execute()
         ids = self.libelles()
         self._users.threads().modify(userId="me", id=message["threadId"], body={
             "addLabelIds": [ids["repondu"]],
             "removeLabelIds": [ids["attente"], ids["a_traiter"]]}).execute()
         return {"statut": "envoye", "message_id": envoye.get("id"), "thread_id": message["threadId"]}
+
+    def _corriger_brouillon(self, draft_id: str, message: dict, entetes: dict[str, str], texte: str) -> None:
+        """Remplace le corps du brouillon par le texte du conseiller ; destinataire et fil inchanges."""
+        reponse = EmailMessage()
+        for nom in ("To", "Subject", "In-Reply-To", "References"):
+            if entetes.get(nom.lower()):
+                reponse[nom] = entetes[nom.lower()]
+        reponse.set_content(texte)
+        brut = base64.urlsafe_b64encode(reponse.as_bytes()).decode()
+        self._users.drafts().update(userId="me", id=draft_id, body={
+            "message": {"raw": brut, "threadId": message["threadId"]}}).execute()
 
     def transmettre_conseiller(self, message_id: str, motif: str) -> dict:
         """Hors perimetre (reclamation, negociation, litige...) : un humain reprend la main."""

@@ -238,3 +238,72 @@ def test_horaire_demande_hors_horaires_d_ouverture_reprend_la_conversation(monde
     repondre(monde, mid, "Jeudi 20h ?")
     [suite] = p.passe()
     assert suite.decision != "visite_creee" and monde["cal"].inserts == 0
+
+def test_confirmation_corrigee_sans_changer_la_visite(monde):
+    from agent.tools.validation import Decision
+
+    def conseiller(action, details):
+        if "email_de_confirmation" in details:
+            return Decision(True, {"email_de_confirmation": "Bonjour, à jeudi !", "debut": "2026-11-27T09:00:00+00:00"})
+        return True
+    mid = monde["gmail"].recevoir("Aminata Fall <aminata@client.test>", "Visite F3 Mermoz", DEMANDE)
+    p = pipeline(monde, conseiller)
+    [premier] = p.passe()
+    repondre(monde, mid, "Je prends le premier créneau.")
+    [suite] = p.passe()
+    assert suite.decision == "visite_creee"
+    texte = monde["gmail"].envois[1]["mime"].get_content()
+    assert texte.startswith("Bonjour, à jeudi !") and texte.count("Sama Ker Immobilier") == 1
+    [visite] = monde["cal"].actifs("awa@cal")
+    assert visite["start"]["dateTime"] == premier.creneaux[0]
+    conv = monde["etat"].get(premier.thread_id)
+    assert conv.visite_debut == premier.creneaux[0]
+    assert len(conv.traces) == 2 and "-pipeline-" in conv.traces[0] and "-confirmation-" in conv.traces[1]
+
+
+def test_email_traite_apres_une_confirmation_de_visite(monde):
+    """Bug du 01/12 : apres une confirmation, l'email suivant echouait (connexion MCP perdue)."""
+    mid = monde["gmail"].recevoir("Aminata Fall <aminata@client.test>", "Visite F3 Mermoz", DEMANDE)
+    p = pipeline(monde, Conseiller(True, True, True))
+    p.passe()
+    repondre(monde, mid, "Le premier créneau me va.")
+    assert p.passe()[0].decision == "visite_creee"
+    monde["gmail"].recevoir("B <b@client.test>", "Studio", "Un studio à Ouakam pour 150 000 F.")
+    [suivant] = p.passe()
+    assert suivant.decision == "envoye", suivant.detail
+
+
+def test_limite_du_fournisseur_attente_sans_compter_d_echec(monde):
+    from pydantic_ai.exceptions import ModelRateLimitError
+    from pydantic_ai.models.function import FunctionModel
+
+    appels = []
+
+    def limite_puis_normal(messages, info):
+        appels.append(1)
+        if len(appels) == 1:
+            raise ModelRateLimitError("test", "Rate limit reached", retry_after=0.01)
+        return secretaire().function(messages, info)
+    monde["gmail"].recevoir("A <a@client.test>", "Visite", DEMANDE)
+    monde["gmail"].recevoir("B <b@client.test>", "Studio", "Un studio à Ouakam pour 150 000 F.")
+    p = pipeline(monde, Conseiller(True, True), modele=FunctionModel(limite_puis_normal))
+
+    [premier] = p.passe()                    # le passage s'arrete au premier 429
+    assert premier.decision == "attente_quota" and premier.etat == ""
+    assert monde["etat"].get(premier.thread_id) is None          # rien d'enregistre comme echec
+    p.reprise = 0                                                # le delai est ecoule
+    assert [b.decision for b in p.passe()] == ["envoye", "envoye"]
+
+
+def test_quota_epuise_longue_pause(monde):
+    from pydantic_ai.exceptions import ModelQuotaExceededError
+    from pydantic_ai.models.function import FunctionModel
+    import time
+
+    def epuise(messages, info):
+        raise ModelQuotaExceededError("test", "quota exceeded")
+    monde["gmail"].recevoir("A <a@client.test>", "Visite", DEMANDE)
+    p = pipeline(monde, Conseiller(True), modele=FunctionModel(epuise))
+    [b] = p.passe()
+    assert b.decision == "attente_quota" and p.reprise - time.monotonic() > 14 * 60
+    assert p.passe() == []                   # pendant la pause, on ne sollicite plus le modele

@@ -118,7 +118,8 @@ def resume_lisible(chemin: Path) -> str:
         elif t == "erreur_outil":
             lignes.append(f"  !! {e['outil']} : {e['erreur']}")
         elif t == "validation":
-            lignes.append(f"  [validation] {e['action']} -> {'ACCORD' if e['accord'] else 'REFUS'}")
+            lignes.append(f"  [validation] {e['action']} -> {'ACCORD' if e['accord'] else 'REFUS'}"
+                          + (" (email corrige par le conseiller)" if e.get("modifications") else ""))
         elif t == "reponse":
             lignes.append(f"[reponse] {e['texte']}")
         elif t == "usage":

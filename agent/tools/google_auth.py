@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -47,8 +48,14 @@ def identifiants(scopes: list[str] = SCOPES_AGENT, fichier_jeton: Path | None = 
     if creds and creds.valid:
         return creds
     if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-    else:
+        try:
+            creds.refresh(Request())
+        except RefreshError:
+            # application OAuth en mode "Test" : Google revoque l'acces au bout de 7 jours.
+            # On redemande simplement le consentement dans le navigateur.
+            print("Acces Google expire ou revoque : nouveau consentement dans le navigateur.", flush=True)
+            creds = None
+    if not (creds and creds.valid):
         if not secrets.exists():
             raise FileNotFoundError(
                 f"{secrets} introuvable : telechargez le client OAuth (application de bureau) "

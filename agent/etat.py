@@ -37,9 +37,11 @@ class Conversation:
     creneaux: list[str] = field(default_factory=list)     # debuts ISO proposes au client
     draft_id: str | None = None
     event_id: str | None = None
+    visite_debut: str | None = None                         # horaire de la visite inscrite
     tentatives: int = 0                                     # erreurs techniques successives
     messages_traites: list[str] = field(default_factory=list)
     historique: list[dict] = field(default_factory=list)
+    traces: list[str] = field(default_factory=list)         # noms des fichiers de trace
 
     @property
     def terminee(self) -> bool:
@@ -73,6 +75,13 @@ class EtatConversations:
         self._conversations[conversation.thread_id] = conversation
         self._sauver()
         return conversation
+
+    def ajouter_traces(self, conversation: Conversation, chemins: list[str]) -> None:
+        for nom in (Path(c).name for c in chemins):
+            if nom not in conversation.traces:
+                conversation.traces.append(nom)
+        if conversation.thread_id in self._conversations:
+            self._sauver()
 
     def _sauver(self) -> None:
         if self.chemin is None:
